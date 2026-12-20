@@ -79,6 +79,7 @@ class FilterService : Service() {
     private var vd: VirtualDisplay? = null
     private var gl: GLSurfaceView? = null
     private var wm: WindowManager? = null
+    private var rend: Renderer? = null
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -90,10 +91,17 @@ class FilterService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_view).build()
         startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
 
+        val dpi = resources.displayMetrics.densityDpi
         val data = i.getParcelableExtra("data", Intent::class.java)!!
         val p = getSystemService(MediaProjectionManager::class.java).getMediaProjection(i.getIntExtra("code", 0), data)
         p.registerCallback(object : MediaProjection.Callback() {
             override fun onStop() { stopSelf() }
+            override fun onCapturedContentResize(width: Int, height: Int) {
+                if (width > 0 && height > 0) {
+                    rend?.resize(width, height)
+                    vd?.resize(width, height, dpi)
+                }
+            }
         }, Handler(Looper.getMainLooper()))
         proj = p
 
@@ -102,10 +110,10 @@ class FilterService : Service() {
         val b = m.maximumWindowMetrics.bounds
         val w = b.width()
         val h = b.height()
-        val dpi = resources.displayMetrics.densityDpi
         val r = Renderer(w, h) { s ->
             vd = p.createVirtualDisplay("f", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, s, null, null)
         }
+        rend = r
         val v = GLSurfaceView(this).apply { setEGLContextClientVersion(2); setRenderer(r) }
         gl = v
         val lp = WindowManager.LayoutParams(
@@ -129,12 +137,20 @@ class FilterService : Service() {
     }
 }
 
-class Renderer(private val w: Int, private val h: Int, private val ready: (Surface) -> Unit) : GLSurfaceView.Renderer {
+class Renderer(w0: Int, h0: Int, private val ready: (Surface) -> Unit) : GLSurfaceView.Renderer {
+    @Volatile private var w = w0
+    @Volatile private var h = h0
     private lateinit var st: SurfaceTexture
     private var prog = 0
     private val mat = FloatArray(16)
     private val quad = ByteBuffer.allocateDirect(32).order(ByteOrder.nativeOrder()).asFloatBuffer()
         .put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f)).also { it.position(0) }
+
+    fun resize(nw: Int, nh: Int) {
+        w = nw
+        h = nh
+        if (::st.isInitialized) st.setDefaultBufferSize(nw, nh)
+    }
 
     private val vs = """
         attribute vec2 p; uniform mat4 m; varying vec2 v;
